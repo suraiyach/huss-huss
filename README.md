@@ -1,6 +1,6 @@
 # Dab Tracking — Real-Time "HUSS" Hand & Pose Tracker
 
-A real-time computer-vision meme application built with **Python**, **OpenCV**, **MediaPipe (Hands + Pose)**, and **NumPy**.
+A real-time computer-vision meme application built with **Python**, **OpenCV**, **MediaPipe (Hands + Pose)**, **NumPy**, and **pygame**.
 
 ---
 
@@ -9,7 +9,8 @@ A real-time computer-vision meme application built with **Python**, **OpenCV**, 
 - **Mirrored Live Webcam Window (`Dab Tracking`)**: Captures webcam feed at `960x540` with smooth 30+ FPS rendering and an on-screen FPS counter.
 - **2-Hand Tracking & Handedness Labels**: Detects up to 2 hands (`min_detection_confidence=0.7`, `min_tracking_confidence=0.6`), drawing bounding boxes labelled `"Left Hand"` / `"Right Hand"` with full 21-landmark skeletons.
 - **Velocity-Based `"HUSS"` Popups**: Tracks wrist displacement over a sliding window with per-hand cooldowns to spawn scale-up, upward-floating, fading `"HUSS"` popups in randomized bright colors with black outlines.
-- **Dab Gesture Detector**: Detects when an arm crosses in front of the face near nose height with a bent elbow (`<= 120°`), flashing a pulsing `"HUSS HUSS HUSS"` banner across the screen.
+- **Dab Gesture Detector**: Detects when an arm crosses in front of the face near nose height with a bent elbow (`<= 120°`), flashing a pulsing `"HUSS HUSS HUSS"` banner and playing the `"HUSS"` voice SFX 3 times quickly.
+- **Non-Blocking `"HUSS"` Voice SFX**: Triggers the short `huss.mp3` clip on quick hand movements and dabs (with a pure-NumPy synthesizer fallback if no file is present), with zero continuous background music.
 
 ---
 
@@ -31,4 +32,4 @@ python huss_tracker.py
 
 ## Resume Bullet Point
 
-- **Real-Time Computer Vision Hand & Gesture Tracker (`Python`, `OpenCV`, `MediaPipe`, `NumPy`)** — Built a 30+ FPS dual-hand and upper-body pose tracking desktop application featuring velocity-based wrist-flick detection, geometric elbow-angle dab classification, and ROI alpha-blended text animations.
+- **Real-Time Computer Vision Hand & Gesture Tracker (`Python`, `OpenCV`, `MediaPipe`, `NumPy`, `pygame`)** — Built a 30+ FPS dual-hand and upper-body pose tracking desktop application featuring velocity-based wrist-flick detection, geometric elbow-angle dab classification, ROI alpha-blended text animations, and non-blocking sound-effect playback.

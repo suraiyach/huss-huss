@@ -1,11 +1,12 @@
 """
 HUSS Hand Tracker & Dab Detector
-Real-time webcam meme app built with OpenCV and MediaPipe Hands + Pose.
+Real-time webcam meme app built with OpenCV, MediaPipe Hands + Pose, and pygame.
 """
 
 import argparse
 from collections import deque
 import math
+from pathlib import Path
 import random
 import time
 from typing import Dict, List, Optional, Tuple
@@ -13,6 +14,7 @@ from typing import Dict, List, Optional, Tuple
 import cv2
 import mediapipe as mp
 import numpy as np
+import pygame
 
 
 # ==============================================================================
@@ -59,6 +61,14 @@ DAB_COOLDOWN_SEC = 1.8           # Cooldown between dab triggers
 DAB_BANNER_DURATION_SEC = 1.4    # How long "HUSS HUSS HUSS" stays on screen
 DAB_FONT_SCALE = 2.0             # Base font scale for "HUSS HUSS HUSS"
 
+# Sound effect settings (short HUSS voice clip, no continuous background song)
+AUDIO_SAMPLE_RATE = 44100
+AUDIO_DURATION_SEC = 0.26
+SOUND_VOLUME = 1.0
+SOUND_COOLDOWN_SEC = 0.35        # Minimum gap between normal HUSS sound triggers
+DAB_SOUND_INTERVAL_SEC = 0.22    # Spacing between the 3 rapid dab sounds
+CUSTOM_SOUND_FILE: Optional[str] = "huss.mp3"  # Loaded if present; else NumPy synth fallback
+
 # Bright meme colors in BGR format
 MEME_COLORS_BGR: List[Tuple[int, int, int]] = [
     (0, 255, 255),   # Bright Yellow
@@ -69,6 +79,76 @@ MEME_COLORS_BGR: List[Tuple[int, int, int]] = [
     (255, 90, 220),  # Magenta
     (90, 255, 210),  # Mint
 ]
+
+
+# ==============================================================================
+# Sound Effect Loader & Synth Fallback
+# ==============================================================================
+
+def create_huss_sound() -> Optional[pygame.mixer.Sound]:
+    """Load CUSTOM_SOUND_FILE ('huss.mp3') if present, else synthesize a 'HUSS' burst."""
+    try:
+        pygame.mixer.init(frequency=AUDIO_SAMPLE_RATE, size=-16, channels=2, buffer=512)
+    except pygame.error as exc:
+        print(f"[Audio] Warning: could not initialize pygame.mixer ({exc}). Continuing muted.")
+        return None
+
+    if CUSTOM_SOUND_FILE:
+        sound_path = Path(CUSTOM_SOUND_FILE)
+        if not sound_path.is_absolute():
+            sound_path = Path(__file__).resolve().parent / sound_path
+        if sound_path.is_file():
+            try:
+                sound = pygame.mixer.Sound(str(sound_path))
+                sound.set_volume(SOUND_VOLUME)
+                return sound
+            except pygame.error as exc:
+                print(f"[Audio] Warning: failed to load '{sound_path}' ({exc}); using synth.")
+
+    num_samples = int(AUDIO_SAMPLE_RATE * AUDIO_DURATION_SEC)
+    t = np.linspace(0.0, AUDIO_DURATION_SEC, num_samples, endpoint=False)
+
+    rng = np.random.default_rng()
+    noise = rng.standard_normal(num_samples)
+    freqs = np.fft.rfftfreq(num_samples, d=1.0 / AUDIO_SAMPLE_RATE)
+    spectrum = np.fft.rfft(noise)
+
+    h_band = np.exp(-0.5 * ((freqs - 2200.0) / 900.0) ** 2)
+    h_band[freqs < 500.0] = 0.0
+    h_noise = np.fft.irfft(spectrum * h_band, n=num_samples)
+    h_noise /= max(np.max(np.abs(h_noise)), 1e-6)
+
+    s_band = np.exp(-0.5 * ((freqs - 5600.0) / 1400.0) ** 2)
+    s_band[freqs < 2800.0] = 0.0
+    s_noise = np.fft.irfft(spectrum * s_band, n=num_samples)
+    s_noise /= max(np.max(np.abs(s_noise)), 1e-6)
+
+    f0 = 155.0 - 25.0 * (t / AUDIO_DURATION_SEC)
+    phase = 2.0 * np.pi * np.cumsum(f0) / AUDIO_SAMPLE_RATE
+    glottal = np.tanh(2.5 * np.sin(phase)) + 0.5 * np.sin(4.0 * phase) + 0.3 * np.sin(7.0 * phase)
+    uh_spec = np.fft.rfft(glottal)
+    uh_formant = (
+        np.exp(-0.5 * ((freqs - 620.0) / 160.0) ** 2)
+        + 0.65 * np.exp(-0.5 * ((freqs - 1180.0) / 220.0) ** 2)
+    )
+    uh_tone = np.fft.irfft(uh_spec * uh_formant, n=num_samples)
+    uh_tone /= max(np.max(np.abs(uh_tone)), 1e-6)
+
+    env_h = np.exp(-((t - 0.025) / 0.022) ** 2)
+    env_uh = np.exp(-((t - 0.075) / 0.035) ** 2)
+    env_s = np.exp(-((t - 0.145) / 0.055) ** 2) * (t >= 0.08)
+
+    mono = 0.55 * h_noise * env_h + 0.85 * uh_tone * env_uh + 0.70 * s_noise * env_s
+    fade = max(1, int(0.008 * AUDIO_SAMPLE_RATE))
+    mono[:fade] *= np.linspace(0.0, 1.0, fade)
+    mono[-fade:] *= np.linspace(1.0, 0.0, fade)
+    mono = mono / max(np.max(np.abs(mono)), 1e-6) * 0.92
+
+    pcm16 = (mono * 32767.0).astype(np.int16)
+    stereo = np.column_stack((pcm16, pcm16)).copy(order="C")
+    sound = pygame.sndarray.make_sound(stereo)
+    sound.set_volume(SOUND_VOLUME)
+    return sound
 
 
 # ==============================================================================
@@ -311,9 +391,12 @@ def main() -> None:
     parser.add_argument("--cam", type=int, default=None, help="Webcam index (e.g. 0 or 1)")
     args = parser.parse_args()
 
+    huss_sound = create_huss_sound()
+
     start_index = CAMERA_INDEX if args.cam is None else args.cam
     cap, active_cam_index = open_camera(start_index)
     if cap is None:
+        pygame.mixer.quit()
         return
 
     mp_hands = mp.solutions.hands
@@ -353,12 +436,15 @@ def main() -> None:
     wrist_history: Dict[str, deque] = {}
     last_hand_seen: Dict[str, float] = {}
     last_huss_time: Dict[str, float] = {}
+    last_sound_time = 0.0
     last_dab_time = 0.0
     dab_banner_until = 0.0
     dab_banner_color = MEME_COLORS_BGR[0]
 
     # Each popup: dict(x, y, created, color)
     popups: List[dict] = []
+    # Non-blocking queue of scheduled timestamps to trigger sound playback
+    pending_sound_times: List[float] = []
 
     fps_smoothed = 0.0
     prev_time = time.perf_counter()
@@ -367,6 +453,14 @@ def main() -> None:
         [min(255, int(round(((i / 255.0) ** 0.55) * 255.0))) for i in range(256)],
         dtype=np.uint8,
     )
+
+    def trigger_sound(now: float, force: bool = False) -> None:
+        nonlocal last_sound_time
+        if huss_sound is None:
+            return
+        if force or (now - last_sound_time >= SOUND_COOLDOWN_SEC):
+            huss_sound.play()
+            last_sound_time = now
 
     cv2.namedWindow(WINDOW_TITLE, cv2.WINDOW_NORMAL)
 
@@ -506,14 +600,28 @@ def main() -> None:
                                     "color": random.choice(MEME_COLORS_BGR),
                                 }
                             )
+                            trigger_sound(now)
 
             # ------------------------------------------------------------------
-            # 2. Dab Detector ("HUSS HUSS HUSS")
+            # 2. Dab Detector ("HUSS HUSS HUSS" + 3x rapid sound)
             # ------------------------------------------------------------------
             if detect_dab(pose_results.pose_landmarks) and (now - last_dab_time >= DAB_COOLDOWN_SEC):
                 last_dab_time = now
                 dab_banner_until = now + DAB_BANNER_DURATION_SEC
                 dab_banner_color = random.choice(MEME_COLORS_BGR)
+                # Schedule 3 rapid sounds without blocking the video loop
+                for i in range(3):
+                    pending_sound_times.append(now + i * DAB_SOUND_INTERVAL_SEC)
+
+            # Process any scheduled dab sounds due right now
+            if pending_sound_times:
+                remaining_sounds: List[float] = []
+                for scheduled_t in pending_sound_times:
+                    if now >= scheduled_t:
+                        trigger_sound(now, force=True)
+                    else:
+                        remaining_sounds.append(scheduled_t)
+                pending_sound_times = remaining_sounds
 
             # ------------------------------------------------------------------
             # 3. Render Floating "HUSS" Popups (scale-up, float, fade out)
@@ -618,6 +726,7 @@ def main() -> None:
         pose.close()
         cap.release()
         cv2.destroyAllWindows()
+        pygame.mixer.quit()
 
 
 if __name__ == "__main__":
