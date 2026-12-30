@@ -44,7 +44,7 @@ BBOX_THICKNESS = 2
 MOVEMENT_WINDOW_FRAMES = 5       # Lookback window in frames for wrist displacement
 MOVEMENT_MAX_AGE_SEC = 0.25      # Ignore stale wrist samples older than this
 MOVEMENT_THRESHOLD_PX = 90.0     # Wrist travel distance (px) to trigger HUSS
-HUSS_COOLDOWN_SEC = 0.35         # Per-hand cooldown between HUSS spawns
+HUSS_COOLDOWN_SEC = 0.50         # Per-hand cooldown between HUSS spawns
 
 # "HUSS" popup animation settings
 HUSS_FADE_TIME_SEC = 0.8         # Total popup lifetime (~0.8s)
@@ -61,13 +61,15 @@ DAB_COOLDOWN_SEC = 1.8           # Cooldown between dab triggers
 DAB_BANNER_DURATION_SEC = 1.4    # How long "HUSS HUSS HUSS" stays on screen
 DAB_FONT_SCALE = 2.0             # Base font scale for "HUSS HUSS HUSS"
 
-# Sound effect settings (short HUSS voice clip, no continuous background song)
+# Sound effect settings (single HUSS hit sliced from huss.mp3, no background song)
 AUDIO_SAMPLE_RATE = 44100
 AUDIO_DURATION_SEC = 0.26
 SOUND_VOLUME = 1.0
-SOUND_COOLDOWN_SEC = 0.35        # Minimum gap between normal HUSS sound triggers
+SOUND_COOLDOWN_SEC = 0.25        # Minimum gap between normal HUSS sound triggers
 DAB_SOUND_INTERVAL_SEC = 0.22    # Spacing between the 3 rapid dab sounds
 CUSTOM_SOUND_FILE: Optional[str] = "huss.mp3"  # Loaded if present; else NumPy synth fallback
+SINGLE_HUSS_START_SEC = 0.35     # Trim offset for a single "HUSS!" hit in huss.mp3
+SINGLE_HUSS_END_SEC = 0.56       # Trim end for a single "HUSS!" hit in huss.mp3
 
 # Bright meme colors in BGR format
 MEME_COLORS_BGR: List[Tuple[int, int, int]] = [
@@ -99,7 +101,24 @@ def create_huss_sound() -> Optional[pygame.mixer.Sound]:
             sound_path = Path(__file__).resolve().parent / sound_path
         if sound_path.is_file():
             try:
-                sound = pygame.mixer.Sound(str(sound_path))
+                raw_sound = pygame.mixer.Sound(str(sound_path))
+                arr = pygame.sndarray.array(raw_sound)
+                start_idx = int(SINGLE_HUSS_START_SEC * AUDIO_SAMPLE_RATE)
+                end_idx = int(SINGLE_HUSS_END_SEC * AUDIO_SAMPLE_RATE)
+                if len(arr) > end_idx:
+                    clip = arr[start_idx:end_idx].astype(np.float32)
+                    if clip.ndim == 1:
+                        clip = np.column_stack((clip, clip))
+                    fade_len = max(1, int(0.008 * AUDIO_SAMPLE_RATE))
+                    clip[:fade_len] *= np.linspace(0.0, 1.0, fade_len)[:, None]
+                    clip[-fade_len:] *= np.linspace(1.0, 0.0, fade_len)[:, None]
+                    peak = float(np.max(np.abs(clip)))
+                    if peak > 0.0:
+                        clip *= 29000.0 / peak
+                    pcm = np.clip(clip, -32767.0, 32767.0).astype(np.int16).copy(order="C")
+                    sound = pygame.sndarray.make_sound(pcm)
+                else:
+                    sound = raw_sound
                 sound.set_volume(SOUND_VOLUME)
                 return sound
             except pygame.error as exc:
@@ -501,6 +520,7 @@ def main() -> None:
             # 1. Hand Tracking, Bounding Boxes, Labels & Quick-Movement HUSS
             # ------------------------------------------------------------------
             seen_keys = set()
+            hand_anchors: Dict[str, Tuple[int, int]] = {}
             if hand_results.multi_hand_landmarks:
                 handedness_list = hand_results.multi_handedness or []
                 for idx, hand_landmarks in enumerate(hand_results.multi_hand_landmarks):
@@ -566,6 +586,9 @@ def main() -> None:
                     # Track wrist (landmark 0) displacement for quick-movement HUSS
                     wrist_lm = hand_landmarks.landmark[0]
                     wrist_px = (wrist_lm.x * w, wrist_lm.y * h)
+                    anchor_x = int(max(70, min(w - 70, (x1 + x2) / 2)))
+                    anchor_y = int(max(60, min(h - 40, y1 - 15)))
+                    hand_anchors[track_key] = (anchor_x, anchor_y)
 
                     # Reset history if this hand was out of view briefly
                     if now - last_hand_seen.get(track_key, 0.0) > MOVEMENT_MAX_AGE_SEC:
@@ -592,10 +615,13 @@ def main() -> None:
                         ):
                             last_huss_time[track_key] = now
                             history.clear()
+                            # Keep one active HUSS popup tracking along with this hand
+                            popups = [p for p in popups if p["track_key"] != track_key]
                             popups.append(
                                 {
-                                    "x": int(max(70, min(w - 70, wrist_px[0]))),
-                                    "y": int(max(60, min(h - 40, y1 - 15))),
+                                    "track_key": track_key,
+                                    "x": anchor_x,
+                                    "y": anchor_y,
                                     "created": now,
                                     "color": random.choice(MEME_COLORS_BGR),
                                 }
@@ -631,6 +657,8 @@ def main() -> None:
                 elapsed = now - popup["created"]
                 if elapsed >= HUSS_FADE_TIME_SEC:
                     continue
+                if popup["track_key"] in hand_anchors:
+                    popup["x"], popup["y"] = hand_anchors[popup["track_key"]]
                 active_popups.append(popup)
 
                 progress = elapsed / HUSS_FADE_TIME_SEC
